@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import net from "node:net";
-import { spawn, execFile } from "node:child_process";
+import { spawn, execFile, exec as execShell } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -10,6 +10,7 @@ import { PNG } from "pngjs";
 import { assertWorkspaceBackground, assertNestedChatBackground, assertWorkspaceFrames, assertPluginViewport } from "./workspace-checks.mjs";
 
 const exec = promisify(execFile);
+const runShell = promisify(execShell);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = process.env.PASEO_APP_DIST ?? "/Applications/Paseo.app/Contents/Resources/app-dist";
 const paseoVersion = process.env.PASEO_VERIFICATION_VERSION ?? "0.13.0-beta.1";
@@ -19,7 +20,15 @@ const home = await fs.mkdtemp(path.join(root, ".local", "e2e-"));
 const out = path.resolve(root, process.env.PASEO_VERIFICATION_DIR ?? "verification/installed");
 await fs.mkdir(out, { recursive: true });
 const cli = process.env.PASEO_CLI ?? "paseo";
-const run = async (...args) => JSON.parse((await exec(cli, [...args, "--home", home, "--json"], { maxBuffer: 2e6 })).stdout);
+const quote = (value) => `"${String(value).replace(/"/g, '\\"')}"`;
+const run = async (...args) => {
+  const all = [...args, "--home", home, "--json"];
+  // Windows .cmd wrappers need a shell, and the shell must receive quoted paths.
+  const stdout = process.platform === "win32"
+    ? (await runShell([cli.replace(/\\/g, "/"), ...all].map(quote).join(" "), { maxBuffer: 2e6, windowsHide: true })).stdout
+    : (await exec(cli, all, { maxBuffer: 2e6 })).stdout;
+  return JSON.parse(stdout);
+};
 const port = () => new Promise((resolve, reject) => {
   const server = net.createServer();
   server.once("error", reject);
@@ -45,8 +54,12 @@ async function expect(fn, message, timeout = 15000) {
 }
 function captureErrors(page) { page.on("pageerror", (error) => errors.push(error.message)); }
 async function settings(page) {
-  await page.getByText("Backgrounds", { exact: true }).first().click();
-  await page.getByTestId("background-preset-forest").waitFor();
+  // A reload can restore the open settings screen; clicking the sidebar again
+  // would mount a second copy and break strict locators.
+  if (await page.getByTestId("background-preset-forest").count() === 0) {
+    await page.getByText("Backgrounds", { exact: true }).first().click();
+  }
+  await page.getByTestId("background-preset-forest").first().waitFor();
 }
 async function workspace(page, title = "Background verification") {
   await page.locator('[data-testid^="sidebar-workspace-row-"]').filter({ hasText: title }).first().click();
@@ -203,6 +216,45 @@ try {
   await expect(async () => await imageSource(page) === "https://images.paseo-background.test/valid.png", "HTTPS image was not applied");
   await save(page);
   check("A custom HTTPS image can be decoded, applied, and saved");
+  await page.getByTestId("background-preset-night").click();
+  await save(page);
+
+  const localPng = new PNG({ width: 640, height: 480 });
+  for (let y = 0; y < localPng.height; y++) for (let x = 0; x < localPng.width; x++) {
+    const offset = (y * localPng.width + x) * 4;
+    localPng.data[offset] = 40 + Math.round(120 * x / localPng.width);
+    localPng.data[offset + 1] = 60 + Math.round(90 * y / localPng.height);
+    localPng.data[offset + 2] = 110;
+    localPng.data[offset + 3] = 255;
+  }
+  const uploadPath = path.join(root, ".local", "local-upload.png");
+  await fs.writeFile(uploadPath, PNG.sync.write(localPng));
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByTestId("background-upload").click();
+  await (await chooser).setFiles(uploadPath);
+  await expect(async () => (await imageSource(page)).startsWith("data:image/"), "Local upload was not applied");
+  assert.ok(await page.locator('[data-testid^="background-local-"]').count() > 0);
+  await save(page);
+  const uploaded = await imageSource(page);
+  assert.ok(uploaded.startsWith("data:image/") && uploaded.length > 1000);
+  await page.reload();
+  await expect(async () => (await imageSource(page)) === uploaded, "Local upload did not restore after reload", 30000);
+  check("A local image uploads, previews, saves, and restores from device storage");
+
+  const fresh = await browser.newContext({ viewport: { width: 1440, height: 1000 }, locale: "en-US", colorScheme: "dark" });
+  const freshPage = await fresh.newPage(); captureErrors(freshPage);
+  await freshPage.goto(url);
+  await freshPage.getByText("Direct connection", { exact: true }).click({ timeout: 40000 });
+  await freshPage.getByRole("textbox", { name: "Host", exact: true }).fill("127.0.0.1");
+  await freshPage.getByRole("textbox", { name: "Port", exact: true }).fill(String(daemonPort));
+  await freshPage.getByRole("button", { name: "Connect", exact: true }).click();
+  await settings(freshPage);
+  await freshPage.getByTestId("background-image-error").waitFor();
+  assert.equal(await freshPage.locator("#paseo-background-layer").count(), 0);
+  check("Another device without the upload reports a missing local image");
+  await fresh.close();
+
+  await settings(page);
   await page.getByTestId("background-preset-night").click();
   await save(page);
 

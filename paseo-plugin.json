@@ -1,7 +1,7 @@
 {
   "id": "paseo-background",
   "name": "Backgrounds",
-  "description": "Choose a background and tune opacity, blur, and placement in desktop and web.",
+  "description": "Choose a background, upload your own image, and tune opacity, blur, and placement in desktop and web.",
   "icon": "assets/icon.png",
   "media": ["assets/settings.png", "assets/workspace.png"],
   "requirements": { "paseo": ">=0.12.0" }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { backgroundSchema, defaults, sourceUri, withOpacity } from "../shared/settings";
+import { backgroundSchema, defaults, resolveSourceUri, sourceUri, withOpacity } from "../shared/settings";
 import { presets } from "../shared/presets";
 
 test("saved settings accept HTTPS images and reject unsafe sources or invalid parameters", () => {
@@ -23,6 +23,18 @@ test("bundled backgrounds are distinct, local SVG assets with no remote dependen
     assert.ok(svg.includes('viewBox="0 0 1920 1200"'));
     assert.ok(!/(?:href=["']|url\()[\s]*https?:|<script|<foreignObject/.test(svg));
   }
+});
+
+test("local uploads keep only an id in host settings and resolve on the uploading device", () => {
+  const local = backgroundSchema.parse({ source: { kind: "local", id: "device-image-1", name: "My photo.png" } });
+  assert.deepEqual(local.source, { kind: "local", id: "device-image-1", name: "My photo.png" });
+  assert.equal(backgroundSchema.safeParse({ source: { kind: "local", id: "" } }).success, false);
+  assert.equal(backgroundSchema.safeParse({ source: { kind: "local", id: "x".repeat(121) } }).success, false);
+  const stored = { ...defaults(), source: { kind: "local" as const, id: "device-image-1", name: "photo" } };
+  assert.equal(sourceUri(stored), "", "Host settings must not embed local image bytes");
+  assert.equal(resolveSourceUri(stored, (id) => id === "device-image-1" ? "data:image/webp;base64,AAAA" : null), "data:image/webp;base64,AAAA");
+  assert.equal(resolveSourceUri(stored, () => null), "", "Another device has no bytes for this id");
+  assert.ok(resolveSourceUri({ ...defaults(), source: { kind: "preset", id: "night" } }, () => null).startsWith("data:image/svg+xml"));
 });
 
 test("surface blending preserves original alpha and ignores transparent or unknown colors", () => {

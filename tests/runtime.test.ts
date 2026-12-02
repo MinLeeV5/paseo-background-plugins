@@ -252,3 +252,20 @@ test("rebuilds its layer if the app root is remounted", async () => {
   assert.ok(root.querySelector("#paseo-background-layer img"));
   assert.equal(old.querySelector("[data-paseo-background-surface]"), null);
 });
+
+test("loads a device-local image and explains a local image uploaded elsewhere", async () => {
+  const uri = "data:image/webp;base64,AAAA";
+  dom.window.localStorage.setItem("paseo-background:local-image:v1:device-image", uri);
+  let status = "";
+  const h = runtime((state) => { status = state.status; });
+  h.update({ ...enabled(), source: { kind: "local", id: "device-image", name: "Mine" } });
+  await settle();
+  assert.equal(dom.document.querySelector("#paseo-background-layer img")!.getAttribute("src"), uri);
+  assert.ok(["active", "partial"].includes(status));
+
+  h.update({ ...enabled(), source: { kind: "local", id: "other-device-image", name: "Theirs" } });
+  await settle();
+  assert.equal(status, "missing-local");
+  assert.equal(dom.document.getElementById("paseo-background-layer"), null);
+  assert.equal(dom.document.querySelector("[data-paseo-background-surface]"), null, "No half-applied surfaces remain without an image");
+});

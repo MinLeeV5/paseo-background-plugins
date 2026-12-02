@@ -5,9 +5,10 @@ import { SettingsCard, SettingsSection, SettingsSelect, SettingsSwitch } from "@
 import { Icon, TextInput } from "@getpaseo/plugin/client/react-native";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import type { BackgroundController } from "./controller";
-import { defaults, sourceUri, withOpacity, type BackgroundSettings } from "../shared/settings";
+import { defaults, resolveSourceUri, withOpacity, type BackgroundSettings } from "../shared/settings";
 import { presets } from "../shared/presets";
 import { language, mountRange, previewFilter } from "./web";
+import { LocalImageError, chooseLocalImage, localImageUri, localImages, removeLocalImage, type LocalImage } from "./local-images";
 
 function Range({ id, label, hint, value, min = 0, max = 100, step = 1, suffix = "%", accent, color, muted, onChange }: {
   id: string; label: string; hint: string; value: number; min?: number; max?: number; step?: number;
@@ -42,13 +43,20 @@ export function createSettingsScreen(controller: BackgroundController) {
     const [url, setUrl] = useState(current.values.source.kind === "url" ? current.values.source.url : "");
     const [inputError, setInputError] = useState("");
     const [message, setMessage] = useState("");
+    const [localItems, setLocalItems] = useState<LocalImage[]>(() => localImages());
+    const [uploading, setUploading] = useState(false);
+    const [uploadError, setUploadError] = useState("");
     const dirty = useRef(false);
+    const mounted = useRef(true);
     const session = useRef(Symbol("background-preview"));
     const previewImage = useRef<unknown>(null);
     const zh = language() === "zh";
     const t = (en: string, chinese: string) => zh ? chinese : en;
     const c = theme.colors;
     const pending = JSON.stringify(draft) !== JSON.stringify(current.values);
+    const previewUri = resolveSourceUri(draft, localImageUri);
+    const selectedLocalId = draft.source.kind === "local" ? draft.source.id : "";
+    const canRemoveSelected = localItems.some((item) => item.id === selectedLocalId);
 
     useEffect(() => {
       if (!dirty.current) {
@@ -57,7 +65,7 @@ export function createSettingsScreen(controller: BackgroundController) {
         setUrl(current.values.source.kind === "url" ? current.values.source.url : "");
       }
     }, [current.revision, current.values]);
-    useEffect(() => () => controller.cancelPreview(session.current), []);
+    useEffect(() => () => { mounted.current = false; controller.cancelPreview(session.current); }, []);
     useEffect(() => previewFilter(previewImage.current, draft), [draft.blurRadius, draft.brightness]);
 
     function change(patch: Partial<BackgroundSettings>) {
@@ -86,6 +94,57 @@ export function createSettingsScreen(controller: BackgroundController) {
         setMessage(t("Background saved", "背景已保存"));
       }
     }
+    function localErrorText(error: unknown) {
+      const code = error instanceof LocalImageError ? error.code : "decode";
+      const messages: Record<string, string> = {
+        quota: t("This device has no room left for the image.", "本机存储空间不足，无法保存这张图片。"),
+        "too-large": t("The image is too large to keep on this device. Choose a smaller one.", "图片过大，无法保存在本机，请选择更小的图片。"),
+        unsupported: t("Choose an image file.", "请选择图片文件。"),
+        unavailable: t("This device does not allow local image storage.", "当前设备不允许保存本地图片。"),
+        decode: t("The image could not be read. Try another file.", "图片无法读取，请换一个文件。"),
+      };
+      return messages[code] ?? messages.decode;
+    }
+    async function upload() {
+      if (uploading) return;
+      setUploading(true);
+      setUploadError("");
+      try {
+        const source = controller.snapshot().values.source;
+        const entry = await chooseLocalImage(source.kind === "local" ? source.id : undefined);
+        if (!entry || !mounted.current) return;
+        setLocalItems(localImages());
+        change({ enabled: true, source: { kind: "local", id: entry.id, name: entry.name } });
+      } catch (error) {
+        if (mounted.current) setUploadError(localErrorText(error));
+      } finally {
+        if (mounted.current) setUploading(false);
+      }
+    }
+    async function removeLocal(id: string) {
+      const savedHere = current.values.source.kind === "local" && current.values.source.id === id;
+      if (savedHere) {
+        // Deleting the saved image's bytes while host settings still point at
+        // it would leave every client in a permanent "missing" state. Switch
+        // the saved settings to a preset first; keep the bytes if that fails.
+        const snapshot = controller.snapshot();
+        if (!await controller.save({ ...snapshot.values, source: { kind: "preset", id: "forest" } }, snapshot.revision)) return;
+        if (!mounted.current) { removeLocalImage(id); return; }
+        const saved = controller.snapshot();
+        setRevision(saved.revision);
+        if (!dirty.current) {
+          setDraft(saved.values);
+          setUrl(saved.values.source.kind === "url" ? saved.values.source.url : "");
+        } else if (draft.source.kind === "local" && draft.source.id === id) {
+          change({ source: { kind: "preset", id: "forest" } });
+        }
+      } else if (draft.source.kind === "local" && draft.source.id === id) {
+        change({ source: { kind: "preset", id: "forest" } });
+      }
+      removeLocalImage(id);
+      setLocalItems(localImages());
+      setUploadError("");
+    }
 
     const button = { minHeight: 40, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8, alignItems: "center" as const, justifyContent: "center" as const };
     const status = pending ? t("Unsaved preview", "未保存的预览") : t("Saved", "已保存");
@@ -95,6 +154,7 @@ export function createSettingsScreen(controller: BackgroundController) {
       active: t("Background applied", "背景已应用"),
       partial: t("This page has limited background support", "当前页面暂未完整适配背景"),
       error: t("Image could not be loaded. Check the address or choose a preset.", "图片加载失败，请检查地址或选择内置背景。"),
+      "missing-local": t("This image is stored on another device. Choose or upload an image on this device.", "这张图片保存在其他设备上。请在此设备重新选择或上传图片。"),
       "other-host": t("Using another host's background on this device", "当前设备正在使用另一台主机的背景"),
     }[current.runtime.status];
 
@@ -114,7 +174,11 @@ export function createSettingsScreen(controller: BackgroundController) {
 
         <View style={{ height: layout.compact ? 174 : 210, borderRadius: 12, overflow: "hidden", borderWidth: 1, borderColor: c.border, backgroundColor: c.surface0 }}>
           <View ref={previewImage as never} style={{ position: "absolute", inset: 0 }}>
-            <Image source={{ uri: sourceUri(draft) }} resizeMode={draft.fit} style={{ width: "100%", height: "100%", opacity: draft.enabled ? draft.imageOpacity : 0 }} />
+            {previewUri
+              ? <Image source={{ uri: previewUri }} resizeMode={draft.fit} style={{ width: "100%", height: "100%", opacity: draft.enabled ? draft.imageOpacity : 0 }} />
+              : <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 24 }}>
+                  <Text style={{ color: c.foregroundMuted, fontSize: 12, textAlign: "center", lineHeight: 18 }}>{t("This image lives on another device.", "这张图片保存在其他设备上。")}</Text>
+                </View>}
           </View>
           <View style={{ flex: 1, flexDirection: "row" }}>
             <View style={{ width: "27%", padding: 14, gap: 12, backgroundColor: draft.enabled ? withOpacity(c.surface1, draft.surfaceOpacity) ?? c.surface1 : c.surface1, borderRightWidth: 1, borderRightColor: c.border }}>
@@ -151,6 +215,43 @@ export function createSettingsScreen(controller: BackgroundController) {
               );
             })}
           </View>
+          <View style={{ gap: 8, marginTop: 4 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "500" }}>{t("Your own image", "本机图片")}</Text>
+              <Pressable testID="background-upload" accessibilityRole="button" disabled={uploading} onPress={() => { void upload(); }}
+                style={{ ...button, backgroundColor: c.surface2, borderWidth: 1, borderColor: c.border, opacity: uploading ? 0.6 : 1 }}>
+                <Text style={{ color: c.foreground, fontSize: 12 }}>{uploading ? t("Preparing…", "正在处理…") : t("Choose from computer", "从电脑选择图片")}</Text>
+              </Pressable>
+            </View>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{t("Uploaded images stay on this device, are downscaled automatically, and are never sent to the host.", "上传的图片只保存在当前设备，会自动压缩，不会发送到主机。")}</Text>
+            {localItems.length ? (
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                {localItems.map((item) => {
+                  const selected = draft.source.kind === "local" && draft.source.id === item.id;
+                  const uri = localImageUri(item.id);
+                  return (
+                    <Pressable key={item.id} testID={`background-local-${item.id}`} accessibilityRole="button" accessibilityLabel={item.name} aria-pressed={selected}
+                      onPress={() => change({ enabled: true, source: { kind: "local", id: item.id, name: item.name } })}
+                      style={{ width: "31.5%", flexGrow: 1, minWidth: 100, borderWidth: selected ? 2 : 1, borderColor: selected ? c.accent : c.border, borderRadius: 9, overflow: "hidden", backgroundColor: c.surface1 }}>
+                      {uri
+                        ? <Image source={{ uri }} resizeMode="cover" style={{ height: layout.compact ? 65 : 78, width: "100%" }} />
+                        : <View style={{ height: layout.compact ? 65 : 78, width: "100%", alignItems: "center", justifyContent: "center", backgroundColor: c.surface2 }}><Text style={{ color: c.foregroundMuted, fontSize: 10 }}>{t("Missing", "缺失")}</Text></View>}
+                      <View style={{ paddingHorizontal: 9, paddingVertical: 8, flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+                        <Text numberOfLines={1} style={{ color: selected ? c.foreground : c.foregroundMuted, fontSize: 11 }}>{item.name}</Text>
+                        {selected ? <Icon name="Check" size={12} color={c.accent} /> : null}
+                      </View>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+            {canRemoveSelected ? (
+              <Pressable testID="background-local-remove" accessibilityRole="button" onPress={() => { void removeLocal(selectedLocalId); }} style={{ alignSelf: "flex-start", paddingVertical: 4 }}>
+                <Text style={{ color: c.statusDanger, fontSize: 12 }}>{t("Remove this image from this device", "从本机删除这张图片")}</Text>
+              </Pressable>
+            ) : null}
+            {uploadError ? <Text testID="background-upload-error" accessibilityRole="alert" style={{ color: c.statusDanger, fontSize: 12 }}>{uploadError}</Text> : null}
+          </View>
           <View style={{ gap: 8, marginTop: 8 }}>
             <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{t("Or use an HTTPS image address", "或使用 HTTPS 图片地址")}</Text>
             <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 8 }}>
@@ -182,7 +283,7 @@ export function createSettingsScreen(controller: BackgroundController) {
           <Text testID="background-save-error" accessibilityRole="alert" style={{ color: c.statusDanger, fontSize: 12, lineHeight: 18 }}>{current.error}</Text>
           <Pressable accessibilityRole="button" onPress={() => { void controller.refresh().then(discard); }}><Text style={{ color: c.accent }}>{t("Reload saved values", "重新读取保存值")}</Text></Pressable>
         </View> : null}
-        {current.runtime.status === "error" ? <Text accessibilityRole="alert" testID="background-image-error" style={{ color: c.statusWarning, fontSize: 12 }}>{runtimeText}</Text> : null}
+        {current.runtime.status === "error" || current.runtime.status === "missing-local" ? <Text accessibilityRole="alert" testID="background-image-error" style={{ color: c.statusWarning, fontSize: 12 }}>{runtimeText}</Text> : null}
         {current.runtime.status === "other-host" ? <Pressable accessibilityRole="button" onPress={() => controller.claim()}><Text style={{ color: c.accent }}>{t("Use this host on this device", "在此设备使用当前主机的背景")}</Text></Pressable> : null}
 
         <View style={{ gap: 12, paddingTop: 4 }}>
@@ -198,7 +299,7 @@ export function createSettingsScreen(controller: BackgroundController) {
           <Pressable testID="background-reset" accessibilityRole="button" onPress={() => change({ ...defaults(), profileId: draft.profileId })} style={{ alignSelf: "flex-start", paddingVertical: 6 }}>
             <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>{t("Restore defaults", "恢复默认值")}</Text>
           </Pressable>
-          <Text style={{ color: c.foregroundMuted, fontSize: 11, lineHeight: 17 }}>{t("Saved changes are shared by clients connected to this host. Previews stay on this device. Desktop and web only.", "保存后同步到连接此主机的客户端；未保存的预览仅影响当前设备。支持桌面与 Web。")}</Text>
+          <Text style={{ color: c.foregroundMuted, fontSize: 11, lineHeight: 17 }}>{t("Saved changes are shared by clients connected to this host. Previews and uploaded images stay on this device. Desktop and web only.", "保存后同步到连接此主机的客户端；未保存的预览和本机上传的图片仅影响当前设备。支持桌面与 Web。")}</Text>
         </View>
       </View>
     );
