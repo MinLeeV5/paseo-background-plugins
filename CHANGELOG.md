@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.0 — 2026-12-02
+
+- Add local image uploads: choose an image from the computer, keep it on the device, and select it like a preset.
+- Downscale and re-encode uploads (WebP with a JPEG fallback, up to 2560 px), keeping each image under 3M characters and the device library under 4.5M characters; the oldest uploads are evicted first.
+- Keep only the image id in host settings; settings polling stays small and uploads are never sent to the host.
+- Report a missing-local state when a background was uploaded on another device instead of loading an empty source.
+- Add a per-device gallery with removal, plus storage quota, oversized-file, and unreadable-file messages.
+
 ## 0.1.5 — 2026-10-29
 
 - Remove the Paseo upper version limit; declare compatibility with Paseo `>=0.12.0`.

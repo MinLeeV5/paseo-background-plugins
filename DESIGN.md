@@ -80,9 +80,11 @@ verification/installed/   截图与去除连接信息的结果
 
 ## 验收与边界
 
-实际安装已在原版 macOS 应用（Electron 44.2.0）及对应的 HTTP Web UI 中通过，包含参数、持久化、同步冲突、深浅主题和完整清理；另有 20 项回归检查。初版证据见 [安装验收](verification/INSTALLED.md)，v0.1.1 的反复及快速 workspace 切换证据见 [修复验收](verification/workspace-switch/README.md)，v0.1.2 的聊天布局合成透明度证据见 [透明度验收](verification/chat-opacity/README.md)，v0.1.3 的逐帧与区域覆盖证据见 [连续性验收](verification/coverage/README.md)。早期未封装插件的渲染原型保留供调研，不能作为当前版本的安装证据。
+实际安装已在原版 macOS 应用（Electron 44.2.0）及对应的 HTTP Web UI 中通过，包含参数、持久化、同步冲突、深浅主题和完整清理；另有 32 项回归检查。初版证据见 [安装验收](verification/INSTALLED.md)，v0.1.1 的反复及快速 workspace 切换证据见 [修复验收](verification/workspace-switch/README.md)，v0.1.2 的聊天布局合成透明度证据见 [透明度验收](verification/chat-opacity/README.md)，v0.1.3 的逐帧与区域覆盖证据见 [连续性验收](verification/coverage/README.md)。早期未封装插件的渲染原型保留供调研，不能作为当前版本的安装证据。
 
-本版本不提供本地文件上传、轮播、视频、按工作区配置或系统窗口透明；Windows / Linux 尚未实测。长会话流式性能和大图长期内存需要单独压测。后续新增本地导入时，应明确本机存储与主机同步策略，不把 daemon 文件路径直接暴露为客户端资源。
+本版本不提供轮播、视频、按工作区配置或系统窗口透明；Windows / Linux 尚未实测。长会话流式性能和大图长期内存需要单独压测。
+
+本地图片上传只把图片 id 写入主机设置，图片字节保存在上传设备的浏览器存储中（`client/local-image-store.ts`）。上传时按 2560px 上限降采样并转为 WebP（不支持时回退 JPEG），单图 data URI 超过 3,000,000 字符或本机总量超过 4,500,000 字符时拒绝或淘汰最旧图片（浏览器单源约 500 万字符），最多保留 12 张；淘汰时保护当前已保存的背景。删除已保存的本机图片时，先把主机设置切换为预设并保存成功，再删除本机字节；保存失败则保留图片。其他设备读到 local 来源但没有对应字节时进入 `missing-local` 状态，不加载空图片。解析后的 data URI 在本窗口内缓存，避免滑块预览反复读取数兆字符；上传或删除后失效。轮播等后续能力仍应沿用“本机存储 + 小设置”的边界。
 
 ## 依据
 

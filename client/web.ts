@@ -1,5 +1,6 @@
 import type { BackgroundSettings } from "../shared/settings";
-import { sourceUri, withOpacity } from "../shared/settings";
+import { resolveSourceUri, withOpacity } from "../shared/settings";
+import { localImageUri } from "./local-images";
 
 // Narrow browser contracts keep the plugin's shared/React Native typecheck free
 // of the DOM library. This module is entered only after Platform.OS === "web".
@@ -78,7 +79,7 @@ declare const ResizeObserver: new (callback: () => void) => {
 };
 
 export interface RuntimeState {
-  status: "off" | "loading" | "active" | "partial" | "error" | "other-host";
+  status: "off" | "loading" | "active" | "partial" | "error" | "missing-local" | "other-host";
   surfaces: number;
   error: string | null;
 }
@@ -182,7 +183,14 @@ class BackgroundManager {
       return;
     }
     const values = selected[1].values;
-    const uri = sourceUri(values);
+    const uri = resolveSourceUri(values, localImageUri);
+    if (!uri) {
+      // A local upload made on another device has no bytes here. Explain it
+      // instead of pointing an <img> at an empty source.
+      this.clear();
+      this.report({ status: "missing-local", surfaces: 0, error: null });
+      return;
+    }
     if (this.uri === uri && this.image) {
       this.cancelLoad();
       this.ensureLayer();
@@ -404,7 +412,7 @@ class BackgroundManager {
       this.report({ status: "loading", surfaces: surfaces.size, error: null });
       return;
     }
-    if (this.lastState.status === "error" && sourceUri(owner.values) !== this.uri) {
+    if (this.lastState.status === "error" && resolveSourceUri(owner.values, localImageUri) !== this.uri) {
       this.report({ ...this.lastState, surfaces: surfaces.size });
       return;
     }
